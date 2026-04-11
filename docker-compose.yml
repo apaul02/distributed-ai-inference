@@ -1,0 +1,58 @@
+services:
+  # 1. The Postgres Database
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: inference_db
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  # 2. The Redis Message Broker
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+
+  # 3. The FastAPI Web Server
+  api:
+    build: .
+    # Notice we change localhost to 'db' and 'redis' (the names of our services above)
+    environment:
+      - DATABASE_URL=postgresql+asyncpg://postgres:postgres@db:5432/inference_db
+      - REDIS_URL=redis://redis:6379/1
+    ports:
+      - "8000:8000"
+    # This command overrides the Dockerfile
+    command: uv run uvicorn main:app --host 0.0.0.0 --port 8000
+    depends_on:
+      db:
+        condition: service_healthy # Wait for Postgres to be fully ready before booting
+      redis:
+        condition: service_started
+
+  # 4. The Celery Worker
+  worker:
+    build: .
+    environment:
+      - SYNC_DATABASE_URL=postgresql://postgres:postgres@db:5432/inference_db
+      - REDIS_URL=redis://redis:6379/0
+    # Boot Celery instead of Uvicorn
+    command: uv run celery -A core.worker.celery_app worker --loglevel=info
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_started
+
+# Persist the database data even if the containers are destroyed
+volumes:
+  postgres_data:
